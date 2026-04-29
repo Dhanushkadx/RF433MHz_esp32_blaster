@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>RF433 Gateway — First-time Setup</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+
+<body class="centered">
+
+  <div class="card enroll-card">
+
+    <!-- Header -->
+    <div class="enroll-logo">📡</div>
+    <h1 style="text-align:center">RF433 Gateway Setup</h1>
+    <p class="hint" style="text-align:center">
+      Enter your WiFi and MQTT broker details to connect this device to your home network.
+    </p>
+
+    <!-- ── WiFi section ─────────────────────────────────────────────────── -->
+    <div class="section-header">WiFi Network</div>
+
+    <div class="form-group">
+      <label for="ssid">Network Name (SSID)</label>
+
+      <!-- input-row: text field + scan button side by side -->
+      <div class="input-row">
+        <input id="ssid"
+               type="text"
+               placeholder="Your WiFi name"
+               list="wifi-datalist"
+               autocomplete="off"
+               required>
+        <button class="btn btn-secondary" onclick="scanWifi()" id="scan-btn">
+          🔍 Scan
+        </button>
+      </div>
+
+      <!-- Browser typeahead suggestions from scan results -->
+      <datalist id="wifi-datalist"></datalist>
+
+      <!-- Clickable list of scanned networks (hidden until scan runs) -->
+      <div id="wifi-scan-list" style="display:none" class="wifi-scan-list"></div>
+    </div>
+
+    <div class="form-group">
+      <label for="pass">Password</label>
+      <input id="pass" type="password" placeholder="WiFi password" autocomplete="current-password">
+    </div>
+
+    <!-- ── MQTT section ─────────────────────────────────────────────────── -->
+    <div class="section-header">MQTT Broker</div>
+
+    <div class="form-group">
+      <label for="host">Host / IP Address</label>
+      <input id="host"
+             type="text"
+             placeholder="192.168.1.100  or  broker.example.com"
+             required>
+    </div>
+
+    <div class="form-row" style="margin-top:14px">
+      <div class="form-group" style="margin-top:0">
+        <label for="port">Port</label>
+        <input id="port" type="number" value="1883" min="1" max="65535">
+      </div>
+      <div class="form-group" style="margin-top:0">
+        <label for="user">Username <span class="muted">(optional)</span></label>
+        <input id="user" type="text" autocomplete="off">
+      </div>
+    </div>
+
+    <div class="form-group">
+      <label for="mpass">MQTT Password <span class="muted">(optional)</span></label>
+      <input id="mpass" type="password" autocomplete="off">
+    </div>
+
+    <!-- Submit -->
+    <div style="margin-top:24px">
+      <button class="btn btn-primary btn-full" onclick="doSave()">
+        Save &amp; Connect →
+      </button>
+    </div>
+
+    <!-- Inline status message (shown after submit or on error) -->
+    <div id="save-status" style="margin-top:14px; font-size:.9rem; text-align:center"></div>
+
+  </div><!-- .card -->
+
+  <!-- ── JavaScript ──────────────────────────────────────────────────────── -->
+  <script>
+
+    /*
+     * scanWifi()
+     * Calls the device's /api/wifi/scan endpoint, which triggers a WiFi scan
+     * on the ESP32 and returns a list of nearby networks as JSON.
+     * Results are shown both as a <datalist> (typeahead) and a clickable list.
+     */
+    async function scanWifi() {
+      const btn  = document.getElementById('scan-btn');
+      const list = document.getElementById('wifi-scan-list');
+
+      btn.textContent = '⏳ Scanning…';
+      btn.disabled    = true;
+
+      try {
+        const resp = await fetch('/api/wifi/scan');
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const nets = await resp.json();
+
+        if (!nets.length) {
+          list.innerHTML   = '<div class="wifi-item"><span class="wifi-ssid muted">No networks found</span></div>';
+          list.style.display = '';
+          return;
+        }
+
+        /* Populate browser typeahead */
+        const dl = document.getElementById('wifi-datalist');
+        dl.innerHTML = nets.map(n => `<option value="${escHtml(n.ssid)}">`).join('');
+
+        /* Render clickable network list sorted by signal strength */
+        list.innerHTML = nets
+          .sort((a, b) => b.rssi - a.rssi)
+          .map(n => `
+            <div class="wifi-item" onclick="selectWifi('${escAttr(n.ssid)}')">
+              <span class="wifi-ssid">${escHtml(n.ssid)}</span>
+              <span class="wifi-rssi">${signalBars(n.rssi)} ${n.rssi} dBm ${n.secure ? '🔒' : '🔓'}</span>
+            </div>`)
+          .join('');
+
+        list.style.display = '';
+
+      } catch (err) {
+        setStatus('⚠ Scan failed: ' + err.message, 'var(--error)');
+      } finally {
+        btn.textContent = '🔍 Scan';
+        btn.disabled    = false;
+      }
+    }
+
+    /*
+     * selectWifi(ssid)
+     * Called when the user clicks a network in the scan list.
+     * Fills the SSID field and moves focus to the password field.
+     */
+    function selectWifi(ssid) {
+      document.getElementById('ssid').value = ssid;
+      document.getElementById('pass').focus();
+    }
+
+    /*
+     * doSave()
+     * Validates inputs and POSTs credentials as JSON to /save.
+     * The ESP32 saves the config to LittleFS and reboots into STA mode.
+     */
+    async function doSave() {
+      const ssid = document.getElementById('ssid').value.trim();
+      const host = document.getElementById('host').value.trim();
+
+      if (!ssid) { setStatus('⚠ Please enter a WiFi SSID.', 'var(--error)'); return; }
+      if (!host) { setStatus('⚠ Please enter an MQTT host.', 'var(--error)'); return; }
+
+      setStatus('⏳ Saving settings…', 'var(--text-muted)');
+
+      const payload = {
+        wifi_ssid: ssid,
+        wifi_pass: document.getElementById('pass').value,
+        mqtt_host: host,
+        mqtt_port: parseInt(document.getElementById('port').value) || 1883,
+        mqtt_user: document.getElementById('user').value.trim(),
+        mqtt_pass: document.getElementById('mpass').value
+      };
+
+      try {
+        const resp = await fetch('/save', {
+          method:  'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body:    JSON.stringify(payload)
+        });
+
+        /* Device reboots immediately — fetch may throw a network error; that's OK */
+        if (resp.ok || resp.status === 0) {
+          setStatus(
+            '✅ Saved! The device is rebooting.<br>Reconnect your device to your main WiFi network.<br>The gateway web portal will be available at its new IP address.',
+            'var(--success)'
+          );
+        } else {
+          setStatus('❌ Save failed (HTTP ' + resp.status + ')', 'var(--error)');
+        }
+      } catch (_) {
+        /*
+         * A network error here almost certainly means the ESP32 successfully
+         * rebooted (dropping the AP), so treat this as success.
+         */
+        setStatus(
+          '✅ Saved! The device is rebooting.<br>Reconnect your device to your main WiFi network.',
+          'var(--success)'
+        );
+      }
+    }
+
+    /* ── Helpers ──────────────────────────────────────────────────────────── */
+
+    /* Update the inline status message */
+    function setStatus(html, color) {
+      const el = document.getElementById('save-status');
+      el.innerHTML   = html;
+      el.style.color = color;
+    }
+
+    /* Return Unicode signal-bar characters based on RSSI level */
+    function signalBars(rssi) {
+      if (rssi >= -50) return '▂▄▆█';
+      if (rssi >= -65) return '▂▄▆░';
+      if (rssi >= -75) return '▂▄░░';
+      return '▂░░░';
+    }
+
+    /* Escape a string for use inside HTML attribute values */
+    function escAttr(s) {
+      return s.replace(/'/g, "\\'").replace(/"/g, '&quot;');
+    }
+
+    /* Escape a string for use as HTML text content */
+    function escHtml(s) {
+      return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    }
+
+  </script>
+
+</body>
+</html>

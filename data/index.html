@@ -1,0 +1,742 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>RF433 MQTT Gateway</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+
+<body>
+
+  <!-- ── Top navigation bar ─────────────────────────────────────────────── -->
+  <header class="topbar">
+    <span class="topbar-brand">📡 RF433 Gateway</span>
+    <nav class="topbar-nav">
+      <a data-page="sensors"  onclick="nav('sensors')"  class="active">Sensors</a>
+      <a data-page="status"   onclick="nav('status')">Status</a>
+      <a data-page="settings" onclick="nav('settings')">Settings</a>
+    </nav>
+  </header>
+
+  <!-- ── Main content ───────────────────────────────────────────────────── -->
+  <main>
+
+    <!-- ════════════════════════════════════════════════════════════════════
+         PAGE: Sensors — list of all 16 sensor slots
+         ════════════════════════════════════════════════════════════════════ -->
+    <div id="p-sensors" class="page">
+      <div class="card">
+
+        <div class="card-header">
+          <h2>Sensor Slots</h2>
+          <button class="btn btn-ghost" onclick="loadSensors()">↻ Refresh</button>
+        </div>
+
+        <p class="hint">
+          Click <strong>Edit</strong> to configure a sensor slot — give it a name,
+          enter its RF code manually, or use <strong>Scan</strong> to learn it live.
+        </p>
+
+        <!-- Sensor table is injected here by renderSensors() -->
+        <div class="table-wrap" id="sensors-table-wrap">
+          <p class="hint">Loading…</p>
+        </div>
+
+      </div>
+    </div>
+
+
+    <!-- ════════════════════════════════════════════════════════════════════
+         PAGE: Edit Sensor — form for a single slot
+         ════════════════════════════════════════════════════════════════════ -->
+    <div id="p-edit" class="page hidden">
+      <div class="card">
+
+        <div class="card-header">
+          <h2 id="edit-title">Edit Sensor</h2>
+          <button class="btn btn-ghost" onclick="nav('sensors')">← Back</button>
+        </div>
+
+        <form id="sensor-form" onsubmit="saveSensor(event)">
+
+          <!-- Hidden slot index passed back on save -->
+          <input type="hidden" id="f-idx">
+
+          <!-- ── Basic info ─────────────────────────────────────────────── -->
+          <div class="form-group">
+            <label for="f-name">Sensor Name</label>
+            <input id="f-name" type="text" maxlength="31" required
+                   placeholder="e.g. Front Door, Living Room PIR">
+          </div>
+
+          <div class="form-group">
+            <label for="f-class">Device Class
+              <span class="muted">(controls the icon shown in Home Assistant)</span>
+            </label>
+            <select id="f-class">
+              <!-- Populated by JS from DEVICE_CLASSES array -->
+            </select>
+          </div>
+
+          <!-- ── RF Code ────────────────────────────────────────────────── -->
+          <div class="section-header">RF Code</div>
+          <p class="hint">
+            Enter the decimal code shown in the RCSwitch serial output, or click
+            <strong>Scan Live Signal</strong> to capture it automatically.
+          </p>
+
+          <div class="form-group">
+            <label for="f-code">RF Code (decimal)</label>
+            <input id="f-code" type="number" class="mono"
+                   min="1" placeholder="e.g. 5592332"
+                   title="Raw decimal value from RCSwitch — 0 means unassigned">
+          </div>
+
+          <!-- Scan/learn bar -->
+          <div class="learn-bar" style="margin-top:12px">
+            <button type="button" class="btn btn-secondary" onclick="startLearn()">
+              📡 Scan Live Signal
+            </button>
+            <button type="button" class="btn btn-ghost" onclick="cancelLearn()">
+              ✕ Cancel
+            </button>
+            <!-- Status text updated by JS during scan -->
+            <span id="learn-status" class="learn-hint"></span>
+          </div>
+
+          <!-- ── Behaviour ──────────────────────────────────────────────── -->
+          <div class="section-header">Behaviour</div>
+
+          <div class="form-group">
+            <label for="f-autooff">
+              Auto-off Timeout (seconds)
+              <span class="muted"> — set 0 to disable. Used when Off Button is 0.</span>
+            </label>
+            <input id="f-autooff" type="number" min="0" value="30">
+          </div>
+
+          <div class="form-check">
+            <input id="f-enabled" type="checkbox">
+            <label for="f-enabled">
+              Enabled — include this sensor in Home Assistant MQTT discovery
+            </label>
+          </div>
+
+          <!-- ── Save / Erase ───────────────────────────────────────────── -->
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary">✓ Save Sensor</button>
+            <button type="button" class="btn btn-danger"
+                    onclick="eraseSensor()"
+                    title="Clears the RF address and disables the slot">
+              🗑 Erase RF Code
+            </button>
+          </div>
+
+        </form>
+      </div>
+    </div>
+
+
+    <!-- ════════════════════════════════════════════════════════════════════
+         PAGE: Status — live connection and device info
+         ════════════════════════════════════════════════════════════════════ -->
+    <div id="p-status" class="page hidden">
+      <div class="card">
+        <div class="card-header">
+          <h2>System Status</h2>
+          <button class="btn btn-ghost" onclick="loadStatus()">↻ Refresh</button>
+        </div>
+        <!-- Populated by loadStatus() -->
+        <div id="status-body"><p class="hint">Loading…</p></div>
+      </div>
+    </div>
+
+
+    <!-- ════════════════════════════════════════════════════════════════════
+         PAGE: Settings — WiFi + MQTT credentials, factory reset
+         ════════════════════════════════════════════════════════════════════ -->
+    <div id="p-settings" class="page hidden">
+      <div class="card">
+        <h2>WiFi &amp; MQTT Settings</h2>
+        <p class="hint">
+          Saving will reboot the device and apply the new credentials.
+          Leave password fields blank to keep the existing passwords.
+        </p>
+
+        <!-- ── WiFi ─────────────────────────────────────────────────────── -->
+        <div class="section-header">WiFi Network</div>
+
+        <div class="form-group">
+          <label for="s-ssid">SSID</label>
+          <div class="input-row">
+            <input id="s-ssid" type="text" placeholder="Network name" list="s-wifi-dl" autocomplete="off">
+            <button class="btn btn-secondary" onclick="scanWifi()" id="s-scan-btn">🔍 Scan</button>
+          </div>
+          <datalist id="s-wifi-dl"></datalist>
+          <!-- Clickable scan results, hidden until scan runs -->
+          <div id="s-wifi-list" style="display:none" class="wifi-scan-list"></div>
+        </div>
+
+        <div class="form-group">
+          <label for="s-pass">Password <span class="muted">(leave blank to keep current)</span></label>
+          <input id="s-pass" type="password" placeholder="••••••••" autocomplete="new-password">
+        </div>
+
+        <!-- ── MQTT ──────────────────────────────────────────────────────── -->
+        <div class="section-header">MQTT Broker</div>
+
+        <div class="form-group">
+          <label for="s-host">Host / IP</label>
+          <input id="s-host" type="text" placeholder="192.168.1.100 or broker.example.com">
+        </div>
+
+        <div class="form-row" style="margin-top:14px">
+          <div class="form-group" style="margin-top:0">
+            <label for="s-port">Port</label>
+            <input id="s-port" type="number" min="1" max="65535" value="1883">
+          </div>
+          <div class="form-group" style="margin-top:0">
+            <label for="s-user">Username <span class="muted">(optional)</span></label>
+            <input id="s-user" type="text" autocomplete="off">
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="s-mpass">MQTT Password <span class="muted">(leave blank to keep current)</span></label>
+          <input id="s-mpass" type="password" autocomplete="off">
+        </div>
+
+        <div class="form-actions">
+          <button class="btn btn-primary" onclick="saveSettings()">Save &amp; Reboot</button>
+        </div>
+
+        <!-- ── Danger zone ────────────────────────────────────────────────── -->
+        <div class="section-header danger" style="margin-top:32px">Danger Zone</div>
+        <p class="hint">
+          Factory reset erases <strong>all settings</strong> — WiFi credentials, MQTT credentials,
+          and all sensor configurations. The device will restart in AP setup mode.
+        </p>
+        <button class="btn btn-danger" onclick="confirmReset()">Factory Reset</button>
+
+      </div>
+    </div>
+
+  </main><!-- /main -->
+
+  <!-- ── Toast notification overlay ────────────────────────────────────── -->
+  <div id="toast" class="toast hidden"></div>
+
+
+  <!-- ════════════════════════════════════════════════════════════════════════
+       JavaScript — Single Page Application logic
+       All API calls go to the ESP32 REST API at /api/...
+       ════════════════════════════════════════════════════════════════════════ -->
+  <script>
+
+    /* ──────────────────────────────────────────────────────────────────────
+     * Constants
+     * ────────────────────────────────────────────────────────────────────── */
+
+    /* HA binary_sensor device class options */
+    const DEVICE_CLASSES = [
+      'door', 'window', 'motion', 'smoke', 'moisture',
+      'vibration', 'sound', 'gas', 'light', 'plug', 'battery', 'carbon_monoxide'
+    ];
+
+    /* ──────────────────────────────────────────────────────────────────────
+     * Application state
+     * ────────────────────────────────────────────────────────────────────── */
+    let sensors   = [];    /* current sensor array from /api/sensors        */
+    let editIdx   = -1;    /* slot index currently shown in the edit form   */
+    let learnPoll = null;  /* setInterval handle for learn-mode polling     */
+
+    /* ──────────────────────────────────────────────────────────────────────
+     * Bootstrap — runs once the DOM is ready
+     * ────────────────────────────────────────────────────────────────────── */
+    window.addEventListener('DOMContentLoaded', () => {
+
+      /* Build the device-class <select> from the constant array */
+      const sel = document.getElementById('f-class');
+      DEVICE_CLASSES.forEach(dc => {
+        const opt       = document.createElement('option');
+        opt.value       = dc;
+        opt.textContent = dc;
+        sel.appendChild(opt);
+      });
+
+      /* Start on the Sensors page and load data */
+      nav('sensors');
+      loadSensors();
+
+      /* Open WebSocket for real-time state pushes */
+      initWebSocket();
+    });
+
+    /* ──────────────────────────────────────────────────────────────────────
+     * WebSocket — real-time sensor state updates
+     *
+     * The device pushes two message types:
+     *   {"type":"snapshot","states":[false,true,...]}  — on first connect
+     *   {"type":"state","slot":N,"state":true/false}   — on every RF event
+     *
+     * Auto-reconnects every 3 s after disconnect so a browser tab that was
+     * open while the device rebooted will recover automatically.
+     * ────────────────────────────────────────────────────────────────────── */
+
+    let ws = null;
+
+    function initWebSocket() {
+      ws = new WebSocket(`ws://${location.host}/ws`);
+
+      ws.onopen = () => {
+        console.log('[WS] Connected');
+      };
+
+      ws.onclose = () => {
+        console.log('[WS] Disconnected — retrying in 3 s');
+        ws = null;
+        setTimeout(initWebSocket, 3000);
+      };
+
+      ws.onerror = (e) => {
+        console.warn('[WS] Error', e);
+      };
+
+      ws.onmessage = (evt) => {
+        let d;
+        try { d = JSON.parse(evt.data); } catch (_) { return; }
+
+        if (d.type === 'snapshot') {
+          /* Full state array — index = slot number */
+          d.states.forEach((state, slot) => updateStateBadge(slot, state));
+
+        } else if (d.type === 'state') {
+          /* Single update */
+          updateStateBadge(d.slot, d.state);
+          /* Also keep the in-memory sensors array consistent */
+          if (sensors[d.slot]) sensors[d.slot].state = d.state;
+        }
+      };
+    }
+
+    /*
+     * updateStateBadge(slot, state)
+     * Finds the state <td> for the given slot (via data-slot-state attribute)
+     * and swaps the badge HTML without re-rendering the whole table.
+     */
+    function updateStateBadge(slot, state) {
+      const td = document.querySelector(`[data-slot-state="${slot}"]`);
+      if (!td) return;
+
+      /* Only show ON/OFF if the sensor has a code assigned */
+      const s = sensors[slot];
+      if (!s || !s.code) return;
+
+      td.innerHTML = state
+        ? '<span class="badge success">ON</span>'
+        : '<span class="badge error">OFF</span>';
+    }
+
+    /* ──────────────────────────────────────────────────────────────────────
+     * Navigation
+     * Hides all .page divs, then shows the requested one and highlights
+     * its nav link.
+     * ────────────────────────────────────────────────────────────────────── */
+    function nav(page) {
+      document.querySelectorAll('.page').forEach(el => el.classList.add('hidden'));
+      document.querySelectorAll('.topbar-nav a').forEach(el => el.classList.remove('active'));
+
+      document.getElementById('p-' + page).classList.remove('hidden');
+
+      const link = document.querySelector(`.topbar-nav a[data-page="${page}"]`);
+      if (link) link.classList.add('active');
+
+      /* Load fresh data whenever a page becomes visible */
+      if (page === 'status')   loadStatus();
+      if (page === 'settings') loadSettings();
+    }
+
+    /* ──────────────────────────────────────────────────────────────────────
+     * API helper
+     * Thin wrapper around fetch() that handles JSON serialisation and basic
+     * error propagation.
+     * ────────────────────────────────────────────────────────────────────── */
+    async function api(method, url, body) {
+      const opts = { method };
+      if (body !== undefined) {
+        opts.headers = { 'Content-Type': 'application/json' };
+        opts.body    = JSON.stringify(body);
+      }
+      const resp = await fetch(url, opts);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status} ${resp.statusText}`);
+      /* Some endpoints return empty bodies — avoid JSON parse errors */
+      const text = await resp.text();
+      return text ? JSON.parse(text) : {};
+    }
+
+    /* ──────────────────────────────────────────────────────────────────────
+     * Toast notification
+     * Shows a brief message at the bottom of the screen.
+     * type: 'success' | 'error' | 'info' | 'warn'
+     * ────────────────────────────────────────────────────────────────────── */
+    function toast(msg, type = 'info') {
+      const el    = document.getElementById('toast');
+      el.textContent = msg;
+      el.className   = `toast toast-${type}`;
+      clearTimeout(el._timer);
+      el._timer = setTimeout(() => { el.className = 'toast hidden'; }, 3500);
+    }
+
+    /* ──────────────────────────────────────────────────────────────────────
+     * SENSORS PAGE
+     * ────────────────────────────────────────────────────────────────────── */
+
+    /* Fetch all sensor slots from the device and re-render the table */
+    async function loadSensors() {
+      try {
+        sensors = await api('GET', '/api/sensors');
+        renderSensors();
+      } catch (err) {
+        document.getElementById('sensors-table-wrap').innerHTML =
+          `<p class="hint" style="color:var(--error)">Failed to load sensors: ${err.message}</p>`;
+      }
+    }
+
+    /* Build the sensor table from the current `sensors` array */
+    function renderSensors() {
+      const wrap = document.getElementById('sensors-table-wrap');
+
+      if (!sensors.length) {
+        wrap.innerHTML = '<p class="hint">No sensor data received.</p>';
+        return;
+      }
+
+      /* Build one table row per sensor slot */
+      const rows = sensors.map((s, i) => {
+        /* RF code cell — decimal or dash if unassigned */
+        const addrCell = s.code
+          ? `<span class="mono">${s.code}</span>`
+          : '<span class="muted">—</span>';
+
+        /* Enabled badge */
+        const enBadge = s.enabled
+          ? '<span class="badge green">enabled</span>'
+          : '<span class="badge gray">disabled</span>';
+
+        /* Current ON/OFF state badge — grey if no RF code assigned */
+        const stateBadge = s.code
+          ? (s.state
+              ? '<span class="badge success">ON</span>'
+              : '<span class="badge error">OFF</span>')
+          : '<span class="badge gray">N/A</span>';
+
+        /* Auto-off display */
+        const aoCell = s.auto_off ? `${s.auto_off / 1000}s` : '—';
+
+        return `
+          <tr>
+            <td>${i}</td>
+            <td>${escHtml(s.name)}</td>
+            <td>${s.device_class}</td>
+            <td>${addrCell}</td>
+            <td>${aoCell}</td>
+            <td>${enBadge}</td>
+            <td data-slot-state="${i}">${stateBadge}</td>
+            <td>
+              <button class="btn btn-sm btn-secondary" onclick="openEdit(${i})">Edit</button>
+            </td>
+          </tr>`;
+      }).join('');
+
+      wrap.innerHTML = `
+        <table class="table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Name</th>
+              <th>Class</th>
+              <th>RF Code</th>
+              <th>Auto-off</th>
+              <th>Enabled</th>
+              <th>State</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+    }
+
+    /* Populate the edit form with data from slot i and switch to the edit page */
+    function openEdit(i) {
+      const s = sensors[i];
+      editIdx = i;
+
+      document.getElementById('edit-title').textContent = `Edit Sensor #${i}`;
+      document.getElementById('f-idx').value       = i;
+      document.getElementById('f-name').value      = s.name;
+      document.getElementById('f-class').value     = s.device_class;
+      document.getElementById('f-code').value      = s.code || '';
+      document.getElementById('f-autooff').value   = s.auto_off / 1000;
+      document.getElementById('f-enabled').checked = s.enabled;
+      document.getElementById('learn-status').textContent = '';
+
+      cancelLearn(); /* reset any in-progress scan */
+      nav('edit');
+    }
+
+    /* Collect form values and POST them to /api/sensor */
+    async function saveSensor(evt) {
+      evt.preventDefault();
+
+      const payload = {
+        slot:         parseInt(document.getElementById('f-idx').value),
+        name:         document.getElementById('f-name').value.trim(),
+        device_class: document.getElementById('f-class').value,
+        code:         parseInt(document.getElementById('f-code').value) || 0,
+        auto_off:     parseInt(document.getElementById('f-autooff').value || '0') * 1000,
+        enabled:      document.getElementById('f-enabled').checked
+      };
+
+      try {
+        await api('POST', '/api/sensor', payload);
+        toast('Sensor saved!', 'success');
+        await loadSensors(); /* refresh local state */
+        nav('sensors');
+      } catch (err) {
+        toast('Save failed: ' + err.message, 'error');
+      }
+    }
+
+    /* Clear the RF address for the current slot and disable it */
+    async function eraseSensor() {
+      if (!confirm(`Erase the RF code for sensor #${editIdx}?\nThe slot will remain but will no longer match any signal.`)) return;
+
+      try {
+        await api('POST', '/api/sensor', { slot: editIdx, code: 0, enabled: false });
+        toast('RF code erased', 'info');
+        await loadSensors();
+        nav('sensors');
+      } catch (err) {
+        toast('Erase failed: ' + err.message, 'error');
+      }
+    }
+
+    /* ──────────────────────────────────────────────────────────────────────
+     * LEARN MODE
+     * Asks the RF task to capture the next received E1527 signal and assign
+     * its address + button to the slot being edited.
+     * The browser polls /api/learn/status every 500 ms until the result arrives.
+     * ────────────────────────────────────────────────────────────────────── */
+
+    async function startLearn() {
+      const idx = parseInt(document.getElementById('f-idx').value);
+      if (isNaN(idx)) return;
+
+      document.getElementById('learn-status').textContent = '⏳ Waiting for signal…';
+
+      try {
+        await fetch(`/api/learn/start?idx=${idx}`);
+      } catch (err) {
+        toast('Could not start scan: ' + err.message, 'error');
+        return;
+      }
+
+      /* Poll every 500 ms for the learn result */
+      learnPoll = setInterval(async () => {
+        try {
+          const d = await api('GET', '/api/learn/status');
+
+          if (d.done) {
+            clearInterval(learnPoll);
+            learnPoll = null;
+
+            /* Auto-fill the code field with the captured decimal value */
+            document.getElementById('f-code').value = d.code;
+
+            document.getElementById('learn-status').textContent =
+              `✅ Captured: ${d.code} — review and click Save`;
+          }
+        } catch (_) {
+          /* Ignore transient fetch errors during polling */
+        }
+      }, 500);
+    }
+
+    function cancelLearn() {
+      if (learnPoll) { clearInterval(learnPoll); learnPoll = null; }
+      fetch('/api/learn/cancel').catch(() => {});
+      document.getElementById('learn-status').textContent = '';
+    }
+
+    /* ──────────────────────────────────────────────────────────────────────
+     * STATUS PAGE
+     * ────────────────────────────────────────────────────────────────────── */
+
+    async function loadStatus() {
+      const el = document.getElementById('status-body');
+      try {
+        const s = await api('GET', '/api/status');
+
+        const mqttBadge = s.mqtt_connected
+          ? '<span class="badge green">Connected</span>'
+          : '<span class="badge error">Disconnected</span>';
+
+        el.innerHTML = `
+          <table class="table info-table">
+            <tr><th>WiFi SSID</th>     <td>${escHtml(s.wifi_ssid)}</td></tr>
+            <tr><th>IP Address</th>    <td class="mono">${s.ip}</td></tr>
+            <tr><th>Signal (RSSI)</th> <td>${signalBars(s.rssi)} ${s.rssi} dBm</td></tr>
+            <tr><th>MQTT Broker</th>   <td class="mono">${escHtml(s.mqtt_broker)}:${s.mqtt_port}</td></tr>
+            <tr><th>MQTT Status</th>   <td>${mqttBadge}</td></tr>
+            <tr><th>Device ID</th>     <td class="mono">${s.device_id}</td></tr>
+            <tr><th>Firmware</th>      <td>${escHtml(s.fw_version)}</td></tr>
+            <tr><th>Uptime</th>        <td>${formatUptime(s.uptime_s)}</td></tr>
+            <tr><th>Free Heap</th>     <td>${Math.round(s.free_heap / 1024)} KB</td></tr>
+          </table>`;
+      } catch (err) {
+        el.innerHTML = `<p style="color:var(--error)">Failed to load status: ${err.message}</p>`;
+      }
+    }
+
+    /* Format seconds into "Xh Ym Zs" */
+    function formatUptime(s) {
+      const h   = Math.floor(s / 3600);
+      const m   = Math.floor((s % 3600) / 60);
+      const sec = s % 60;
+      return `${h}h ${m}m ${sec}s`;
+    }
+
+    /* ──────────────────────────────────────────────────────────────────────
+     * SETTINGS PAGE
+     * ────────────────────────────────────────────────────────────────────── */
+
+    /* Pre-fill the settings form with values from /api/settings
+     * Note: passwords are never returned by the API */
+    async function loadSettings() {
+      try {
+        const cfg = await api('GET', '/api/settings');
+        document.getElementById('s-ssid').value = cfg.wifi_ssid || '';
+        document.getElementById('s-host').value = cfg.mqtt_host || '';
+        document.getElementById('s-port').value = cfg.mqtt_port || 1883;
+        document.getElementById('s-user').value = cfg.mqtt_user || '';
+      } catch (err) {
+        toast('Could not load current settings', 'error');
+      }
+    }
+
+    /* Scan WiFi networks and show them in the settings form */
+    async function scanWifi() {
+      const btn  = document.getElementById('s-scan-btn');
+      const list = document.getElementById('s-wifi-list');
+
+      btn.textContent = '⏳ Scanning…';
+      btn.disabled    = true;
+
+      try {
+        const nets = await api('GET', '/api/wifi/scan');
+
+        /* Typeahead datalist */
+        const dl = document.getElementById('s-wifi-dl');
+        dl.innerHTML = nets.map(n => `<option value="${escHtml(n.ssid)}">`).join('');
+
+        /* Clickable list sorted by signal strength */
+        if (nets.length) {
+          list.innerHTML = nets
+            .sort((a, b) => b.rssi - a.rssi)
+            .map(n => `
+              <div class="wifi-item" onclick="selectWifi('${escAttr(n.ssid)}')">
+                <span class="wifi-ssid">${escHtml(n.ssid)}</span>
+                <span class="wifi-rssi">${signalBars(n.rssi)} ${n.rssi} dBm ${n.secure ? '🔒' : '🔓'}</span>
+              </div>`)
+            .join('');
+          list.style.display = '';
+        } else {
+          list.innerHTML     = '<div class="wifi-item"><span class="muted">No networks found</span></div>';
+          list.style.display = '';
+        }
+
+        toast('Scan complete — ' + nets.length + ' networks found', 'info');
+      } catch (err) {
+        toast('WiFi scan failed: ' + err.message, 'error');
+      } finally {
+        btn.textContent = '🔍 Scan';
+        btn.disabled    = false;
+      }
+    }
+
+    /* Click on a network in the scan list to select it */
+    function selectWifi(ssid) {
+      document.getElementById('s-ssid').value = ssid;
+      document.getElementById('s-pass').focus();
+    }
+
+    /* POST updated credentials to the device; it will save and reboot */
+    async function saveSettings() {
+      const ssid = document.getElementById('s-ssid').value.trim();
+      const host = document.getElementById('s-host').value.trim();
+
+      if (!ssid) { toast('SSID is required', 'error'); return; }
+      if (!host) { toast('MQTT host is required', 'error'); return; }
+      if (!confirm('Save settings and reboot the device?')) return;
+
+      const payload = {
+        wifi_ssid: ssid,
+        wifi_pass: document.getElementById('s-pass').value,   /* blank = keep current */
+        mqtt_host: host,
+        mqtt_port: parseInt(document.getElementById('s-port').value) || 1883,
+        mqtt_user: document.getElementById('s-user').value.trim(),
+        mqtt_pass: document.getElementById('s-mpass').value   /* blank = keep current */
+      };
+
+      try {
+        await api('POST', '/api/settings/save', payload);
+        toast('Saved! Rebooting…', 'success');
+      } catch (_) {
+        /* Network error is expected — device reboots after saving */
+        toast('Saved! Rebooting…', 'success');
+      }
+    }
+
+    /* Factory reset: double-confirm then call /api/reset */
+    async function confirmReset() {
+      if (!confirm('Factory reset? This will erase ALL settings and sensor configurations.')) return;
+      if (!confirm('Are you absolutely sure? This cannot be undone.')) return;
+      try {
+        await fetch('/api/reset');
+        toast('Resetting device…', 'warn');
+      } catch (_) {
+        toast('Reset command sent', 'info');
+      }
+    }
+
+    /* ──────────────────────────────────────────────────────────────────────
+     * Shared utility functions
+     * ────────────────────────────────────────────────────────────────────── */
+
+    /* Return Unicode block characters representing WiFi signal strength */
+    function signalBars(rssi) {
+      if (rssi >= -50) return '▂▄▆█';
+      if (rssi >= -65) return '▂▄▆░';
+      if (rssi >= -75) return '▂▄░░';
+      return '▂░░░';
+    }
+
+    /* Escape string for safe injection into HTML text nodes */
+    function escHtml(s) {
+      return String(s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    /* Escape string for use inside a JS string literal in an HTML attribute */
+    function escAttr(s) {
+      return String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    }
+
+  </script>
+
+</body>
+</html>
